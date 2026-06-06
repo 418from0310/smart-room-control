@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 
 # 固定停顿时间（秒），硬编码不可配置
 _PRESS_PAUSE = 1.5
+_MOVE_SETTLE = 0.35
 
 
 class ServoController:
@@ -57,6 +58,7 @@ class ServoController:
 
         self._calibration: dict = self.load_calibration()
         self._current_angle: int | None = None
+        self._detach()
 
         logger.info(
             "ServoController 初始化完成 — GPIO%d, 校准: %s",
@@ -68,15 +70,34 @@ class ServoController:
     # 公共方法
     # ------------------------------------------------------------------
 
-    def move_to(self, angle: int) -> None:
+    def _detach(self) -> None:
+        """停止输出 PWM，避免舵机待机时持续嗡鸣。"""
+        try:
+            self._servo.detach()
+        except Exception as e:
+            logger.debug("舵机 detach 忽略异常: %s", e)
+
+    def move_to(
+        self,
+        angle: int,
+        *,
+        hold: float = _MOVE_SETTLE,
+        detach_after: bool = True,
+    ) -> None:
         """移动舵机到指定角度，自动钳位到 [0, 180]。
 
         Args:
             angle: 目标角度（任意整数值，会被钳位到 [0, 180]）。
+            hold: 到达目标后保持 PWM 的时间。
+            detach_after: 是否在保持后释放 PWM。
         """
         angle = max(config.SERVO_MIN_ANGLE, min(config.SERVO_MAX_ANGLE, angle))
         self._servo.angle = angle
         self._current_angle = angle
+        if hold > 0:
+            time.sleep(hold)
+        if detach_after:
+            self._detach()
         logger.debug("舵机移动到 %d°", angle)
 
     def press_on(self) -> None:
@@ -88,10 +109,9 @@ class ServoController:
         on_offset = self._calibration["on_offset"]
         target = max(0, min(180, neutral + on_offset))
 
-        self.move_to(neutral)
-        self.move_to(target)
-        time.sleep(_PRESS_PAUSE)
-        self.move_to(neutral)
+        self.move_to(neutral, hold=_MOVE_SETTLE, detach_after=False)
+        self.move_to(target, hold=_PRESS_PAUSE, detach_after=False)
+        self.move_to(neutral, hold=_MOVE_SETTLE, detach_after=True)
         logger.info(
             "press_on 完成 (neutral=%d → target=%d → pause %.1fs → neutral=%d)",
             neutral, target, _PRESS_PAUSE, neutral,
@@ -106,10 +126,9 @@ class ServoController:
         off_offset = self._calibration["off_offset"]
         target = max(0, min(180, neutral + off_offset))
 
-        self.move_to(neutral)
-        self.move_to(target)
-        time.sleep(_PRESS_PAUSE)
-        self.move_to(neutral)
+        self.move_to(neutral, hold=_MOVE_SETTLE, detach_after=False)
+        self.move_to(target, hold=_PRESS_PAUSE, detach_after=False)
+        self.move_to(neutral, hold=_MOVE_SETTLE, detach_after=True)
         logger.info(
             "press_off 完成 (neutral=%d → target=%d → pause %.1fs → neutral=%d)",
             neutral, target, _PRESS_PAUSE, neutral,
@@ -137,10 +156,9 @@ class ServoController:
         # 执行测试动作以供视觉确认
         neutral = self._calibration["neutral_angle"]
         target = max(0, min(180, neutral + offset))
-        self.move_to(neutral)
-        self.move_to(target)
-        time.sleep(_PRESS_PAUSE)
-        self.move_to(neutral)
+        self.move_to(neutral, hold=_MOVE_SETTLE, detach_after=False)
+        self.move_to(target, hold=_PRESS_PAUSE, detach_after=False)
+        self.move_to(neutral, hold=_MOVE_SETTLE, detach_after=True)
         self.save_calibration()
         logger.info("开灯偏移已设置为 %d°，测试动作完成", offset)
 
@@ -154,10 +172,9 @@ class ServoController:
         # 执行测试动作以供视觉确认
         neutral = self._calibration["neutral_angle"]
         target = max(0, min(180, neutral + offset))
-        self.move_to(neutral)
-        self.move_to(target)
-        time.sleep(_PRESS_PAUSE)
-        self.move_to(neutral)
+        self.move_to(neutral, hold=_MOVE_SETTLE, detach_after=False)
+        self.move_to(target, hold=_PRESS_PAUSE, detach_after=False)
+        self.move_to(neutral, hold=_MOVE_SETTLE, detach_after=True)
         self.save_calibration()
         logger.info("关灯偏移已设置为 %d°，测试动作完成", offset)
 
@@ -207,7 +224,7 @@ class ServoController:
     def cleanup(self) -> None:
         """释放 GPIO 资源。"""
         try:
-            self._servo.detach()
+            self._detach()
         except Exception as e:
             logger.warning("舵机 detach 异常: %s", e)
         logger.info("ServoController 资源已释放")

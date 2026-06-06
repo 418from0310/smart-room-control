@@ -26,6 +26,8 @@ WEIGHTS_DIR: Path = PROJECT_ROOT / "weights"
 # adafruit_dht.DHT22(board.D17, use_pulseio=False)
 DHT22_PIN: int = 17           # BCM GPIO17 (Pin 11)
 DHT22_INTERVAL: float = 6.0   # 采样间隔 6 秒（DHT22 最小 2 秒，留余量）
+DHT22_RETRIES: int = 3        # 应用端读取失败后短间隔重试，避开YOLO等线程抢占
+DHT22_RETRY_DELAY: float = 1.2
 
 # ============ BH1750 光照传感器 ============
 # smbus2.SMBus(1) → I2C-1 (Pin 3 SDA / Pin 5 SCL)

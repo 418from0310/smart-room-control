@@ -322,6 +322,22 @@ class DecisionEngine:
         logger.info("模式切换: %s → %s", old_mode.value, new_mode.value)
         return new_mode.value
 
+    def set_light_state(self, is_on: bool, source: str = "manual") -> None:
+        """记录物理灯光状态，避免手动开关后自动逻辑重复按压。"""
+        old_state = self._light_on
+        self._light_on = bool(is_on)
+        if old_state != self._light_on:
+            self.data_logger.log_event(
+                "light_state_update",
+                {"from": old_state, "to": self._light_on, "source": source},
+            )
+            logger.info(
+                "灯光状态更新: %s -> %s (%s)",
+                "on" if old_state else "off",
+                "on" if self._light_on else "off",
+                source,
+            )
+
     # ------------------------------------------------------------------
     # 状态查询
     # ------------------------------------------------------------------
@@ -347,15 +363,19 @@ class DecisionEngine:
         ir_commands = self.ir_controller.list_commands()
         # 检测器
         detector_status = self.detector.get_status()
+        person_count = detector_status.get("person_count", 0)
 
         return {
             "mode": self._mode.value,
             "presence": self.presence_filter.is_present,
+            "person_count": person_count,
+            "has_person": person_count > 0,
             "light_on": self._light_on,
             "ac_state": self.ac_controller.current_state.value,
             "temperature": dht_status.get("temperature"),
             "humidity": dht_status.get("humidity"),
             "lux": light_status.get("lux", 0.0),
+            "model_name": detector_status.get("model_name"),
             "servo": servo_status,
             "ir_commands": ir_commands,
             "detector": detector_status,
@@ -462,7 +482,7 @@ class DecisionEngine:
         """开灯动作。"""
         try:
             self.servo.press_on()
-            self._light_on = True
+            self.set_light_state(True, source="auto")
             self.data_logger.log_event("servo_press_on", {"trigger": "auto"})
             logger.info("AUTO: 开灯")
         except Exception as e:
@@ -472,7 +492,7 @@ class DecisionEngine:
         """关灯动作。"""
         try:
             self.servo.press_off()
-            self._light_on = False
+            self.set_light_state(False, source="auto")
             self.data_logger.log_event("servo_press_off", {"trigger": "auto"})
             logger.info("AUTO: 关灯")
         except Exception as e:

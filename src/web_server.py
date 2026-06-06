@@ -126,6 +126,8 @@ def create_app(engine) -> tuple[Flask, SocketIO]:
         if action == "on":
             try:
                 engine.servo.press_on()
+                if hasattr(engine, "set_light_state"):
+                    engine.set_light_state(True, source="web")
                 servo_status = engine.servo.get_status()
                 return jsonify({"ok": True, "action": "on", "servo": servo_status}), 200
             except Exception as e:
@@ -133,6 +135,8 @@ def create_app(engine) -> tuple[Flask, SocketIO]:
         if action == "off":
             try:
                 engine.servo.press_off()
+                if hasattr(engine, "set_light_state"):
+                    engine.set_light_state(False, source="web")
                 servo_status = engine.servo.get_status()
                 return jsonify({"ok": True, "action": "off", "servo": servo_status}), 200
             except Exception as e:
@@ -176,7 +180,14 @@ def create_app(engine) -> tuple[Flask, SocketIO]:
             return jsonify({"error": "缺少 name 参数"}), 400
         try:
             result = engine.ir_controller.start_learning(name)
-            return jsonify({"ok": True, "name": name, "result": result}), 200
+            if result.get("success"):
+                return jsonify({"ok": True, "name": name, "result": result}), 200
+            return jsonify({
+                "ok": False,
+                "name": name,
+                "error": result.get("error") or result.get("reason") or "学习失败",
+                "result": result,
+            }), 200
         except Exception as e:
             return jsonify({"error": str(e)}), 500
 

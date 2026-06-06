@@ -30,6 +30,7 @@ from PyQt6.QtWidgets import (
     QSplitter, QStatusBar, QScrollArea, QFrame, QLineEdit,
     QCheckBox, QSpinBox, QDoubleSpinBox, QProgressBar,
     QToolBar, QDialog, QDialogButtonBox, QToolTip,
+    QStyle,
 )
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QTimer, QPoint
 from PyQt6.QtGui import QImage, QPixmap, QFont, QIcon, QFontDatabase, QAction
@@ -608,6 +609,33 @@ def _btn(text, role="normal", width=None):
     return b
 
 
+def _theme_icon(names: list[str], fallback: QStyle.StandardPixmap) -> QIcon:
+    """优先用系统主题图标，树莓派缺主题时退回 Qt 内置图标。"""
+    for name in names:
+        icon = QIcon.fromTheme(name)
+        if not icon.isNull():
+            return icon
+    app = QApplication.instance()
+    if app is not None:
+        return app.style().standardIcon(fallback)
+    return QIcon()
+
+
+def _app_icon_path() -> str:
+    """Linux 下优先使用 PNG，避免部分桌面环境不显示 ICO。"""
+    base = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+    candidates = (
+        ("app_icon.png", "app_icon.ico")
+        if sys.platform.startswith("linux")
+        else ("app_icon.ico", "app_icon.png")
+    )
+    for name in candidates:
+        path = os.path.join(base, name)
+        if os.path.exists(path):
+            return path
+    return ""
+
+
 class HelpButton(QPushButton):
     """小型帮助按钮：鼠标进入时立即显示富文本提示。"""
 
@@ -667,7 +695,7 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(STYLE)
 
         # 加载图标
-        icon_path = os.path.join(os.path.dirname(__file__), "assets", "app_icon.ico")
+        icon_path = _app_icon_path()
         if os.path.exists(icon_path):
             self.setWindowIcon(QIcon(icon_path))
 
@@ -717,11 +745,31 @@ class MainWindow(QMainWindow):
             }}
         """)
 
-        act_servo   = QAction("⚙️ 舵机控制", self)
-        act_light   = QAction("💡 灯光设置", self)
-        act_temp    = QAction("❄️ 温控设置", self)
-        act_ir      = QAction("📡 红外控制", self)
-        act_model   = QAction("🧠 模型切换", self)
+        act_servo = QAction(
+            _theme_icon(["preferences-system", "applications-engineering"], QStyle.StandardPixmap.SP_ComputerIcon),
+            "舵机控制",
+            self,
+        )
+        act_light = QAction(
+            _theme_icon(["weather-clear", "display-brightness"], QStyle.StandardPixmap.SP_DialogApplyButton),
+            "灯光设置",
+            self,
+        )
+        act_temp = QAction(
+            _theme_icon(["temperature-normal", "weather-snow"], QStyle.StandardPixmap.SP_FileDialogInfoView),
+            "温控设置",
+            self,
+        )
+        act_ir = QAction(
+            _theme_icon(["network-wireless", "media-playback-start"], QStyle.StandardPixmap.SP_MediaPlay),
+            "红外控制",
+            self,
+        )
+        act_model = QAction(
+            _theme_icon(["applications-science", "system-search"], QStyle.StandardPixmap.SP_FileDialogDetailedView),
+            "模型切换",
+            self,
+        )
 
         act_servo.triggered.connect(self._open_servo_dialog)
         act_light.triggered.connect(self._open_light_dialog)
@@ -835,7 +883,7 @@ class MainWindow(QMainWindow):
             v.setSpacing(8)
             v.addWidget(self._servo_card_widget)
             v.addWidget(self._servo_cal_card_widget)
-            self._dlg_servo = self._make_dialog("⚙️ 舵机控制 & 校准", w)
+            self._dlg_servo = self._make_dialog("舵机控制 & 校准", w)
         self._dlg_servo.show()
         self._dlg_servo.raise_()
 
@@ -848,13 +896,13 @@ class MainWindow(QMainWindow):
             v.addWidget(self._light_threshold_card_widget)
             v.addWidget(self._conditions_card_widget)
             v.addWidget(self._time_fallback_card_widget)
-            self._dlg_light = self._make_dialog("💡 灯光设置", w)
+            self._dlg_light = self._make_dialog("灯光设置", w)
         self._dlg_light.show()
         self._dlg_light.raise_()
 
     def _open_temp_dialog(self):
         if not hasattr(self, '_dlg_temp') or not self._dlg_temp.isVisible():
-            self._dlg_temp = self._make_dialog("❄️ 温控设置", self._temp_card_widget)
+            self._dlg_temp = self._make_dialog("温控设置", self._temp_card_widget)
         self._dlg_temp.show()
         self._dlg_temp.raise_()
 
@@ -866,7 +914,7 @@ class MainWindow(QMainWindow):
             v.setSpacing(8)
             v.addWidget(self._ir_card_widget)
             v.addWidget(self._ir_wizard_card_widget)
-            self._dlg_ir = self._make_dialog("📡 红外控制", w)
+            self._dlg_ir = self._make_dialog("红外控制", w)
         self._dlg_ir.show()
         self._dlg_ir.raise_()
 
@@ -926,7 +974,7 @@ class MainWindow(QMainWindow):
     # ── 人员检测卡片 ──────────────────────────────────────────────────
 
     def _build_detection_card(self):
-        box = QGroupBox("👤 人员检测")
+        box = QGroupBox("人员检测")
         layout = QVBoxLayout(box)
         layout.setContentsMargins(10, 16, 10, 10)
         layout.setSpacing(8)
@@ -981,7 +1029,7 @@ class MainWindow(QMainWindow):
     # ── 性能监控卡片 ──────────────────────────────────────────────────
 
     def _build_perf_card(self):
-        box = QGroupBox("📊 性能监控")
+        box = QGroupBox("性能监控")
         layout = QVBoxLayout(box)
         layout.setContentsMargins(10, 16, 10, 10)
         layout.setSpacing(6)
@@ -1012,7 +1060,7 @@ class MainWindow(QMainWindow):
     # ── 舵机校准卡片 ──────────────────────────────────────────────────
 
     def _build_servo_card(self):
-        box = QGroupBox("⚙️ 舵机控制")
+        box = QGroupBox("舵机控制")
         layout = QVBoxLayout(box)
         layout.setContentsMargins(10, 16, 10, 10)
         layout.setSpacing(8)
@@ -1100,7 +1148,7 @@ class MainWindow(QMainWindow):
 
     def _build_servo_calibration_card(self):
         """舵机校准面板：Neutral_Angle, ON_Offset, OFF_Offset 输入 + 测试按钮"""
-        box = QGroupBox("⚙️ 舵机偏移量校准")
+        box = QGroupBox("舵机偏移量校准")
         layout = QVBoxLayout(box)
         layout.setContentsMargins(10, 16, 10, 10)
         layout.setSpacing(6)
@@ -1165,7 +1213,7 @@ class MainWindow(QMainWindow):
 
     def _build_light_threshold_card(self):
         """光照阈值配置：数值输入 + '使用当前读数'按钮"""
-        box = QGroupBox("☀️ 光照阈值配置")
+        box = QGroupBox("光照阈值配置")
         layout = QVBoxLayout(box)
         layout.setContentsMargins(10, 16, 10, 10)
         layout.setSpacing(6)
@@ -1200,7 +1248,7 @@ class MainWindow(QMainWindow):
 
     def _build_conditions_card(self):
         """灯光条件复选框：时间/光照/人员在场"""
-        box = QGroupBox("💡 灯光控制条件")
+        box = QGroupBox("灯光控制条件")
         layout = QVBoxLayout(box)
         layout.setContentsMargins(10, 16, 10, 10)
         layout.setSpacing(4)
@@ -1271,7 +1319,7 @@ class MainWindow(QMainWindow):
 
     def _build_temperature_card(self):
         """温度阈值配置：制冷/制热阈值输入"""
-        box = QGroupBox("❄️ 温度阈值配置")
+        box = QGroupBox("温度阈值配置")
         layout = QVBoxLayout(box)
         layout.setContentsMargins(10, 16, 10, 10)
         layout.setSpacing(6)
@@ -1312,7 +1360,7 @@ class MainWindow(QMainWindow):
 
     def _build_ir_wizard_card(self):
         """IR Wizard 向导界面：步骤显示 + 录制/跳过/重试按钮"""
-        box = QGroupBox("📡 红外录制向导")
+        box = QGroupBox("红外录制向导")
         layout = QVBoxLayout(box)
         layout.setContentsMargins(10, 16, 10, 10)
         layout.setSpacing(8)
@@ -1376,7 +1424,7 @@ class MainWindow(QMainWindow):
     # ── 红外控制卡片 ──────────────────────────────────────────────────
 
     def _build_ir_card(self):
-        box = QGroupBox("📡 红外控制")
+        box = QGroupBox("红外控制")
         layout = QVBoxLayout(box)
         layout.setContentsMargins(10, 16, 10, 10)
         layout.setSpacing(8)
@@ -1601,8 +1649,12 @@ class MainWindow(QMainWindow):
         try:
             if action == "on":
                 self.engine.servo.press_on()
+                if hasattr(self.engine, "set_light_state"):
+                    self.engine.set_light_state(True, source="gui")
             else:
                 self.engine.servo.press_off()
+                if hasattr(self.engine, "set_light_state"):
+                    self.engine.set_light_state(False, source="gui")
             logger.info(f"[手动] 舵机 press_{action}")
         except Exception as e:
             logger.error(f"舵机动作失败: {e}")
@@ -2087,7 +2139,7 @@ def main():
     app.setStyleSheet(STYLE)
 
     # 加载图标
-    icon_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "app_icon.ico")
+    icon_path = _app_icon_path()
     if os.path.exists(icon_path):
         app.setWindowIcon(QIcon(icon_path))
 
