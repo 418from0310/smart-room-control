@@ -165,6 +165,16 @@ select.input{cursor:pointer;}
 .msg-err{color:var(--red);}
 .msg-warn{color:var(--amber);}
 
+
+/* FIRE_SAFETY_PATCH */
+.fire-card{border-color:var(--border);transition:all .2s;}
+.fire-card.alarm{border-color:var(--danger);box-shadow:0 0 0 2px rgba(198,40,40,.12),var(--shadow-card);}
+.fire-card.warn{border-color:var(--warning);box-shadow:0 0 0 2px rgba(183,121,31,.10),var(--shadow-card);}
+.fire-state{font-size:13px;font-weight:700;}
+.fire-state.normal{color:var(--success);}
+.fire-state.warn{color:var(--warning);}
+.fire-state.alarm{color:var(--danger);}
+.emergency-btn{width:100%;margin-top:8px;}
 /* Status dot */
 .status-dot{width:6px;height:6px;border-radius:50%;display:inline-block;}
 .status-dot.online{background:var(--green);}
@@ -217,6 +227,17 @@ select.input{cursor:pointer;}
       <div class="card-header"><div class="card-title"><span class="icon">👤</span> 人员</div><span class="card-badge" id="modelBadge">yolov8n</span></div>
       <div class="card-body"><div class="person-count"><div class="number" id="personCount">0</div><div class="label">检测人数</div></div></div>
     </div>
+    <!-- FIRE_SAFETY_PATCH: Fire alarm card -->
+    <div class="card fire-card" id="fireCard">
+      <div class="card-header"><div class="card-title"><span class="icon">🔥</span> 火灾联动</div><span class="card-badge" id="powerBadge">DRY-RUN</span></div>
+      <div class="card-body">
+        <div class="data-row"><span class="data-label">火焰状态</span><span class="fire-state normal" id="fireState">正常</span></div>
+        <div class="data-row"><span class="data-label">置信度</span><span><span class="data-value" id="fireConf">0.00</span></span></div>
+        <div class="data-row"><span class="data-label">断电状态</span><span class="data-value" id="powerState">未触发</span></div>
+        <button class="btn btn-red emergency-btn" onclick="resetFireAlarm()">复位火警/断电锁存</button>
+      </div>
+    </div>
+
     <div class="card">
       <div class="card-header"><div class="card-title"><span class="icon">🌡️</span> 环境</div></div>
       <div class="card-body">
@@ -385,6 +406,31 @@ function connectSocket(){
 }
 connectSocket();
 
+
+// FIRE_SAFETY_PATCH
+function updateFireSafetyUI(d){
+  var fs=d.fire_safety||{}, fire=fs.fire||{}, power=fs.power||{};
+  var card=document.getElementById('fireCard');
+  var state=document.getElementById('fireState');
+  var conf=document.getElementById('fireConf');
+  var powerState=document.getElementById('powerState');
+  var powerBadge=document.getElementById('powerBadge');
+  if(!card||!state)return;
+  var alarm=!!(fire.alarm_active||power.cutoff_active);
+  var warn=!!fire.fire_detected;
+  card.className='card fire-card'+(alarm?' alarm':(warn?' warn':''));
+  state.className='fire-state '+(alarm?'alarm':(warn?'warn':'normal'));
+  state.textContent=alarm?'火警触发':(warn?'疑似火焰':'正常');
+  conf.textContent=(fire.confidence!=null?Number(fire.confidence).toFixed(2):'0.00');
+  powerState.textContent=power.cutoff_active?'已触发断电':'未触发';
+  powerState.style.color=power.cutoff_active?'var(--danger)':'var(--text-main)';
+  powerBadge.textContent=power.dry_run?'DRY-RUN':'GPIO'+(power.relay_pin!=null?power.relay_pin:'');
+}
+function resetFireAlarm(){
+  if(!confirm('确认复位火警和断电锁存？真实场景必须先确认现场安全。'))return;
+  fetch('/api/fire/reset',{method:'POST'}).then(r=>r.json()).then(()=>fetchStatus());
+}
+
 function fetchStatus(){
   fetch('/api/status').then(r=>r.json()).then(d=>{
     if(d.error)return;
@@ -396,6 +442,7 @@ function fetchStatus(){
     document.getElementById('btnAuto').className='mode-btn'+(m==='AUTO'?' active-auto':'');
     document.getElementById('btnManual').className='mode-btn'+(m==='MANUAL'?' active-manual':'');
     if(d.model_name)document.getElementById('modelBadge').textContent=d.model_name;
+    updateFireSafetyUI(d);
     if(d.servo){var s=d.servo;if(s.current_angle!=null){currentServoAngle=s.current_angle;document.getElementById('servoAngle').textContent=s.current_angle+'°';document.getElementById('servoSlider').value=s.current_angle;}}
   }).catch(()=>{});
 }

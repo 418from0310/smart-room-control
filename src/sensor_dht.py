@@ -14,7 +14,7 @@ from typing import Optional
 import adafruit_dht
 import board
 
-from config import DHT22_PIN, DHT22_INTERVAL
+from config import DHT22_INTERVAL, DHT22_PIN, DHT22_RETRIES, DHT22_RETRY_DELAY
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +34,13 @@ _BOARD_PINS = {
 class TemperatureSensor:
     """DHT22 温湿度传感器，adafruit_dht 库"""
 
-    def __init__(self, pin: int = DHT22_PIN, interval: float = DHT22_INTERVAL):
+    def __init__(
+        self,
+        pin: int = DHT22_PIN,
+        interval: float = DHT22_INTERVAL,
+        retries: int = DHT22_RETRIES,
+        retry_delay: float = DHT22_RETRY_DELAY,
+    ):
         """初始化传感器
 
         Args:
@@ -44,6 +50,8 @@ class TemperatureSensor:
         self._pin = pin
         self._board_pin = _BOARD_PINS.get(pin, board.D17)
         self._interval = interval
+        self._retries = max(1, int(retries))
+        self._retry_delay = max(0.0, float(retry_delay))
 
         # 最近一次有效读数
         self._temperature: Optional[float] = None
@@ -56,30 +64,54 @@ class TemperatureSensor:
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
 
+    def _read_single(self) -> tuple[Optional[float], Optional[float], Optional[str]]:
+        """执行一次底层 DHT22 读取。"""
+        dht = adafruit_dht.DHT22(self._board_pin, use_pulseio=False)
+        try:
+            temp = dht.temperature
+            hum = dht.humidity
+            return temp, hum, None
+        except RuntimeError as e:
+            return None, None, str(e)
+        except OverflowError as e:
+            return None, None, str(e)
+        except Exception as e:
+            logger.error("DHT22 未知错误: %s", e)
+            return None, None, str(e)
+        finally:
+            dht.exit()
+
     def read_once(self) -> tuple:
-        """单次读取温湿度
+        """单次读取温湿度，失败时短间隔重试。
 
         创建 DHT22 实例，读取后立即调用 dht.exit() 释放资源。
+        DHT22 对线程抢占非常敏感；Web/GUI 运行时 YOLO、视频推流等后台
+        任务可能刚好撞上 6 秒采样点，因此这里做少量错峰重试。
 
         Returns:
             (temperature, humidity) 元组，失败时返回 (None, None)
         """
-        dht = adafruit_dht.DHT22(self._board_pin, use_pulseio=False)
-        temp = None
-        hum = None
-        try:
-            temp = dht.temperature
-            hum = dht.humidity
-        except RuntimeError as e:
-            logger.warning("DHT22 读取失败: %s", e)
-        except OverflowError as e:
-            logger.warning("DHT22 读取溢出: %s", e)
-        except Exception as e:
-            logger.error("DHT22 未知错误: %s", e)
-        finally:
-            dht.exit()
+        last_error = None
+        for attempt in range(1, self._retries + 1):
+            temp, hum, error = self._read_single()
+            if temp is not None and hum is not None:
+                if attempt > 1:
+                    logger.info("DHT22 第 %d 次重试读取成功", attempt - 1)
+                return (temp, hum)
 
-        return (temp, hum)
+            last_error = error or "空读数"
+            if attempt < self._retries and self._retry_delay > 0:
+                logger.debug(
+                    "DHT22 第 %d/%d 次读取失败: %s，%.1fs 后重试",
+                    attempt,
+                    self._retries,
+                    last_error,
+                    self._retry_delay,
+                )
+                time.sleep(self._retry_delay)
+
+        logger.warning("DHT22 连续读取失败 (%d 次): %s", self._retries, last_error)
+        return (None, None)
 
     def _worker(self) -> None:
         """后台采样线程主循环
@@ -114,7 +146,11 @@ class TemperatureSensor:
             target=self._worker, name="DHT22-Worker", daemon=True
         )
         self._thread.start()
-        logger.info("DHT22 后台采样已启动 (间隔 %.1fs)", self._interval)
+        logger.info(
+            "DHT22 后台采样已启动 (间隔 %.1fs, 重试 %d 次)",
+            self._interval,
+            self._retries,
+        )
 
     def stop(self) -> None:
         """停止后台采样线程"""

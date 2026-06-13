@@ -102,6 +102,18 @@ def create_app(engine) -> tuple[Flask, SocketIO]:
             logger.error("获取状态失败: %s", e)
             return jsonify({"error": str(e)}), 500
 
+    # FIRE_SAFETY_PATCH: 火警状态复位接口
+    @app.route("/api/fire/reset", methods=["POST"])
+    def api_fire_reset():
+        """手动复位火警与紧急断电锁存。"""
+        try:
+            if hasattr(engine, "reset_fire_alarm"):
+                return jsonify(engine.reset_fire_alarm()), 200
+            return jsonify({"ok": False, "error": "当前引擎不支持火警复位"}), 400
+        except Exception as e:
+            logger.error("火警复位失败: %s", e, exc_info=True)
+            return jsonify({"ok": False, "error": str(e)}), 500
+
     @app.route("/api/mode", methods=["POST"])
     def api_mode():
         """切换控制模式 (AUTO / MANUAL)"""
@@ -126,6 +138,8 @@ def create_app(engine) -> tuple[Flask, SocketIO]:
         if action == "on":
             try:
                 engine.servo.press_on()
+                if hasattr(engine, "set_light_state"):
+                    engine.set_light_state(True, source="web")
                 servo_status = engine.servo.get_status()
                 return jsonify({"ok": True, "action": "on", "servo": servo_status}), 200
             except Exception as e:
@@ -133,6 +147,8 @@ def create_app(engine) -> tuple[Flask, SocketIO]:
         if action == "off":
             try:
                 engine.servo.press_off()
+                if hasattr(engine, "set_light_state"):
+                    engine.set_light_state(False, source="web")
                 servo_status = engine.servo.get_status()
                 return jsonify({"ok": True, "action": "off", "servo": servo_status}), 200
             except Exception as e:
@@ -176,7 +192,14 @@ def create_app(engine) -> tuple[Flask, SocketIO]:
             return jsonify({"error": "缺少 name 参数"}), 400
         try:
             result = engine.ir_controller.start_learning(name)
-            return jsonify({"ok": True, "name": name, "result": result}), 200
+            if result.get("success"):
+                return jsonify({"ok": True, "name": name, "result": result}), 200
+            return jsonify({
+                "ok": False,
+                "name": name,
+                "error": result.get("error") or result.get("reason") or "学习失败",
+                "result": result,
+            }), 200
         except Exception as e:
             return jsonify({"error": str(e)}), 500
 

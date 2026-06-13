@@ -73,6 +73,7 @@ class DecisionEngine:
         condition_evaluator=None,
         time_condition=None,
         ac_controller=None,
+        power_controller=None,
         decision_interval: float = _DECISION_INTERVAL,
     ):
         """初始化决策引擎。
@@ -108,6 +109,8 @@ class DecisionEngine:
         self.condition_evaluator = condition_evaluator or self._create_condition_evaluator()
         self.time_condition = time_condition or self._create_time_condition()
         self.ac_controller = ac_controller or self._create_ac_controller()
+        # FIRE_SAFETY_PATCH: 紧急断电控制器
+        self.power_controller = power_controller or self._create_power_controller()
 
         # 控制模式
         self._mode: Mode = Mode(
@@ -211,6 +214,12 @@ class DecisionEngine:
             heating_threshold=heating_threshold,
         )
 
+    @staticmethod
+    def _create_power_controller():
+        """创建紧急断电控制器。"""
+        from src.power_controller import PowerCutController
+        return PowerCutController()
+
     # ------------------------------------------------------------------
     # 启动 / 停止
     # ------------------------------------------------------------------
@@ -276,9 +285,9 @@ class DecisionEngine:
             logger.warning("舵机清理异常: %s", e)
 
         try:
-            self.ir_controller.cleanup()
+            self.power_controller.cleanup()
         except Exception as e:
-            logger.warning("红外控制器清理异常: %s", e)
+            logger.warning("紧急断电控制器清理异常: %s", e)
 
         self.data_logger.log_event("engine_cleanup", {})
         logger.info("DecisionEngine cleanup 完成")
@@ -322,6 +331,22 @@ class DecisionEngine:
         logger.info("模式切换: %s → %s", old_mode.value, new_mode.value)
         return new_mode.value
 
+    def set_light_state(self, is_on: bool, source: str = "manual") -> None:
+        """记录物理灯光状态，避免手动开关后自动逻辑重复按压。"""
+        old_state = self._light_on
+        self._light_on = bool(is_on)
+        if old_state != self._light_on:
+            self.data_logger.log_event(
+                "light_state_update",
+                {"from": old_state, "to": self._light_on, "source": source},
+            )
+            logger.info(
+                "灯光状态更新: %s -> %s (%s)",
+                "on" if old_state else "off",
+                "on" if self._light_on else "off",
+                source,
+            )
+
     # ------------------------------------------------------------------
     # 状态查询
     # ------------------------------------------------------------------
@@ -347,15 +372,19 @@ class DecisionEngine:
         ir_commands = self.ir_controller.list_commands()
         # 检测器
         detector_status = self.detector.get_status()
+        person_count = detector_status.get("person_count", 0)
 
         return {
             "mode": self._mode.value,
             "presence": self.presence_filter.is_present,
+            "person_count": person_count,
+            "has_person": person_count > 0,
             "light_on": self._light_on,
             "ac_state": self.ac_controller.current_state.value,
             "temperature": dht_status.get("temperature"),
             "humidity": dht_status.get("humidity"),
             "lux": light_status.get("lux", 0.0),
+            "model_name": detector_status.get("model_name"),
             "servo": servo_status,
             "ir_commands": ir_commands,
             "detector": detector_status,
@@ -368,11 +397,65 @@ class DecisionEngine:
                 "sunrise": str(self.time_condition.sunrise),
                 "sunset": str(self.time_condition.sunset),
             },
+            "fire_safety": {
+                "fire": self.detector.get_fire_status() if hasattr(self.detector, "get_fire_status") else {},
+                "power": self.power_controller.get_status(),
+            },
         }
 
     # ------------------------------------------------------------------
     # 决策循环
     # ------------------------------------------------------------------
+
+    # ------------------------------------------------------------------
+    # FIRE_SAFETY_PATCH: 火灾报警与紧急断电
+    # ------------------------------------------------------------------
+
+    def _handle_fire_safety(self) -> None:
+        """轮询摄像头火焰检测状态，触发紧急断电锁存。"""
+        if not hasattr(self.detector, "get_fire_status"):
+            return
+        fire_status = self.detector.get_fire_status()
+        if fire_status.get("alarm_active"):
+            power_status = self.power_controller.get_status()
+            if not power_status.get("cutoff_active"):
+                self._on_fire_alarm(fire_status)
+
+    def _on_fire_alarm(self, fire_status: dict) -> None:
+        """火警触发后的安全动作：断电锁存 + 尽量关闭受控设备。"""
+        logger.critical("[火灾联动] 摄像头检测到起火点，开始执行紧急断电流程: %s", fire_status)
+        try:
+            self.power_controller.cut_all("camera_fire_detected", evidence=fire_status)
+        except Exception as e:
+            logger.error("紧急断电控制器执行失败: %s", e, exc_info=True)
+
+        # 同时尝试关闭系统可控负载，作为继电器断电之外的软件层保护。
+        try:
+            self.ac_controller.force_off()
+        except Exception as e:
+            logger.warning("火警关闭空调失败: %s", e)
+        try:
+            self.servo.press_off()
+            self.set_light_state(False, source="fire_emergency")
+        except Exception as e:
+            logger.warning("火警关闭灯光失败: %s", e)
+
+        try:
+            self.data_logger.log_event("fire_emergency_cutoff", {"fire": fire_status, "power": self.power_controller.get_status()})
+        except Exception:
+            pass
+
+    def reset_fire_alarm(self) -> dict[str, Any]:
+        """网页/接口手动复位火警与断电锁存。真实场景仅在确认安全后使用。"""
+        fire = {}
+        if hasattr(self.detector, "reset_fire_status"):
+            fire = self.detector.reset_fire_status()
+        power = self.power_controller.reset()
+        try:
+            self.data_logger.log_event("fire_alarm_reset", {"fire": fire, "power": power})
+        except Exception:
+            pass
+        return {"ok": True, "fire": fire, "power": power}
 
     def _decision_loop(self) -> None:
         """后台决策循环：周期性检查传感器状态并执行自动控制。"""
@@ -399,6 +482,11 @@ class DecisionEngine:
         """
         # 1. 更新人员在场状态
         person_count = self.detector.get_person_count()
+        # FIRE_SAFETY_PATCH: 火警优先级最高，一旦触发则跳过普通自动控制。
+        self._handle_fire_safety()
+        if self.power_controller.get_status().get("cutoff_active"):
+            return
+
         ts = time.time()
         self.presence_filter.update(person_count, ts)
         is_present = self.presence_filter.is_present
@@ -462,7 +550,7 @@ class DecisionEngine:
         """开灯动作。"""
         try:
             self.servo.press_on()
-            self._light_on = True
+            self.set_light_state(True, source="auto")
             self.data_logger.log_event("servo_press_on", {"trigger": "auto"})
             logger.info("AUTO: 开灯")
         except Exception as e:
@@ -472,7 +560,7 @@ class DecisionEngine:
         """关灯动作。"""
         try:
             self.servo.press_off()
-            self._light_on = False
+            self.set_light_state(False, source="auto")
             self.data_logger.log_event("servo_press_off", {"trigger": "auto"})
             logger.info("AUTO: 关灯")
         except Exception as e:

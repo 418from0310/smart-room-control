@@ -1,0 +1,21 @@
+=== 传感器数据统计 ===
+采样点数: 951
+温度(°C): min=25.5  max=28.1  avg=26.72  (n=951)
+湿度(%): min=26.0  max=57.6  avg=47.81  (n=951)
+光照(lux): min=47.5  max=442.5  avg=326.75  (n=951)
+有人占比: 65.6%
+开灯占比: 13.9%
+
+=== 控制 / IR 相关事件次数 ===
+  engine_start: 67
+  engine_cleanup: 51
+  mode_change: 20
+  fire_emergency_cutoff: 16
+  fire_alarm_reset: 12
+  ac_state_change: 8
+  light_state_update: 8
+  servo_press_off: 2
+  heartbeat: 1
+  ir_send: 1
+  servo_press_on: 1
+  system_start: 1

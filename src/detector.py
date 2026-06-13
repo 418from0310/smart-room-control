@@ -40,6 +40,16 @@ import config
 
 logger = logging.getLogger(__name__)
 
+
+# FIRE_SAFETY_PATCH: camera fire detection support
+try:
+    from src.fire_safety import FireVisionDetector
+    HAS_FIRE_SAFETY = True
+except Exception as _fire_import_error:  # pragma: no cover
+    FireVisionDetector = None
+    HAS_FIRE_SAFETY = False
+    logger.warning("火焰检测模块不可用: %s", _fire_import_error)
+
 # ── 尝试导入 Picamera2（仅树莓派有） ──────────────────────────────────
 try:
     from picamera2 import Picamera2
@@ -102,6 +112,15 @@ class PersonDetector:
         self._perf_lock = threading.Lock()
 
         logger.info(f"YOLO模型 [{self.model_name}] 加载完成")
+
+
+        # FIRE_SAFETY_PATCH: 火焰检测器。默认与人员检测共用摄像头帧。
+        self.fire_detector = None
+        self._last_fire_check = 0.0
+        self._fire_check_interval = float(getattr(config, "FIRE_CHECK_INTERVAL", 0.8))
+        if bool(getattr(config, "FIRE_DETECTION_ENABLED", True)) and HAS_FIRE_SAFETY:
+            self.fire_detector = FireVisionDetector()
+            logger.info("摄像头火焰检测模块已启用")
 
     # ------------------------------------------------------------------ #
     #  摄像头初始化 — 自动选择最优后端
@@ -337,6 +356,10 @@ class PersonDetector:
                     self.last_detection_time = time.time()
                 continue
 
+            # FIRE_SAFETY_PATCH: 在人员 YOLO 推理前做轻量火焰检测。
+            # 该检测不依赖额外模型，适合树莓派实时运行。
+            self._update_fire_detection(frame)
+
             t0 = time.perf_counter()
             with self._model_lock:
                 results = self.model(
@@ -449,6 +472,42 @@ class PersonDetector:
     #  对外接口
     # ------------------------------------------------------------------ #
 
+    # ------------------------------------------------------------------ #
+    #  火焰检测状态接口
+    # ------------------------------------------------------------------ #
+
+    def _update_fire_detection(self, frame):
+        """按固定间隔更新火焰检测状态。"""
+        if self.fire_detector is None:
+            return
+        now = time.time()
+        if now - self._last_fire_check < self._fire_check_interval:
+            return
+        self._last_fire_check = now
+        try:
+            self.fire_detector.update(frame)
+        except Exception as e:
+            logger.error("火焰检测异常: %s", e, exc_info=True)
+
+    def get_fire_status(self):
+        if self.fire_detector is None:
+            return {
+                "enabled": False,
+                "fire_detected": False,
+                "alarm_active": False,
+                "confidence": 0.0,
+                "area_ratio": 0.0,
+                "consecutive_frames": 0,
+                "bbox": None,
+                "message": "火焰检测模块未启用",
+            }
+        return self.fire_detector.get_status()
+
+    def reset_fire_status(self):
+        if self.fire_detector is not None:
+            self.fire_detector.reset()
+        return self.get_fire_status()
+
     def set_detection_interval(self, seconds):
         seconds = max(0.5, min(30.0, float(seconds)))
         self.detection_interval = seconds
@@ -479,6 +538,7 @@ class PersonDetector:
             "stream_fps": cap_fps,
             "infer_ms": infer_ms,
             "infer_fps": round(1000 / infer_ms, 1) if infer_ms > 0 else 0,
+            "fire": self.get_fire_status(),
         }
 
     def _overlay_boxes(self, frame: np.ndarray) -> np.ndarray:
@@ -495,6 +555,12 @@ class PersonDetector:
             cv2.rectangle(out, (x1, y1 - th - 6), (x1 + tw + 4, y1), (78, 204, 163), -1)
             cv2.putText(out, label, (x1 + 2, y1 - 4),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.55, (20, 20, 40), 1)
+        # FIRE_SAFETY_PATCH: 叠加火警框/横幅
+        if self.fire_detector is not None:
+            try:
+                out = self.fire_detector.draw_overlay(out)
+            except Exception as e:
+                logger.debug("火焰检测叠加失败: %s", e)
         return out
 
     def get_latest_frame(self) -> "np.ndarray | None":

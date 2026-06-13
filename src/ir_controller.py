@@ -167,6 +167,17 @@ class IRController:
         }
 
     @staticmethod
+    def _coerce_bits(value) -> list[int]:
+        """兼容旧 test_ir.py 保存的 bit 字符串/clean_bits 字段。"""
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return [int(b) for b in value if b in ("0", "1")]
+        if isinstance(value, list):
+            return [int(b) for b in value if str(b) in ("0", "1")]
+        return []
+
+    @staticmethod
     def encode_nec(bits: list[int]) -> list[tuple[int, int]]:
         """
         NEC 协议编码：位数据 → 脉冲时序。
@@ -197,6 +208,25 @@ class IRController:
         # 停止位 (mark only, space = 0)
         pulses.append((NEC_STOP_MARK, 0))
 
+        return pulses
+
+    @staticmethod
+    def encode_nec_like(bits: list[int]) -> list[tuple[int, int]]:
+        """编码旧版 NEC-like 学习结果。
+
+        tests/test_ir.py 旧脚本会保存超过 32 位的 clean_bits。网页/GUI
+        只需要能列出并按 tests/send_ir.py 的方式发射这些命令，因此这里
+        保留完整 bit 串，不强行截断为标准 NEC 32 位。
+        """
+        if not bits:
+            raise ValueError("NEC-like 帧不能为空")
+
+        pulses = [(NEC_LEADER_MARK, NEC_LEADER_SPACE)]
+        for bit in bits:
+            pulses.append(
+                (NEC_BIT_MARK, NEC_ONE_SPACE if int(bit) == 1 else NEC_ZERO_SPACE)
+            )
+        pulses.append((NEC_STOP_MARK, 0))
         return pulses
 
     def _capture_one_frame(self, timeout: float = 10.0) -> list[int] | None:
@@ -361,13 +391,15 @@ class IRController:
             return False
 
         info = self.commands[command_name]
-        bits = info.get('bits', [])
+        bits = self._coerce_bits(info.get('bits')) or self._coerce_bits(
+            info.get('clean_bits')
+        )
         if not bits:
             logger.error(f"命令 {command_name} 没有有效的 bits 数据")
             return False
 
-        # 编码为 NEC 脉冲时序
-        pulses = self.encode_nec(bits)
+        # 编码为 NEC/NEC-like 脉冲时序
+        pulses = self.encode_nec(bits) if len(bits) == 32 else self.encode_nec_like(bits)
 
         try:
             for i in range(repeat):
@@ -458,18 +490,16 @@ class IRController:
             with open(self.commands_file, 'r', encoding='utf-8') as f:
                 data = json.load(f)
 
-            # 兼容旧格式：如果 bits 是字符串，转换为 int 列表
+            # 兼容旧格式：优先使用 clean_bits，保留旧脚本学习到的完整帧
             for name, info in data.items():
-                if isinstance(info.get('bits'), str):
-                    # 旧格式: "10011010..." → [1, 0, 0, 1, ...]
-                    info['bits'] = [int(b) for b in info['bits'] if b in ('0', '1')]
-                elif isinstance(info.get('bits'), list):
-                    # 确保是 int 列表
-                    info['bits'] = [int(b) for b in info['bits']]
-
-                # 兼容旧格式的 clean_bits 字段
-                if 'clean_bits' in info and 'bits' not in info:
-                    info['bits'] = [int(b) for b in info['clean_bits'] if b in ('0', '1')]
+                bits = self._coerce_bits(info.get('bits'))
+                clean_bits = self._coerce_bits(info.get('clean_bits'))
+                if clean_bits and (not bits or len(bits) != 32):
+                    bits = clean_bits
+                info['bits'] = bits
+                if clean_bits:
+                    info['clean_bits'] = ''.join(str(b) for b in clean_bits)
+                info.setdefault('protocol', 'NEC' if len(bits) == 32 else 'NEC-like')
 
             self.commands = data
             logger.info(f"已加载 {len(self.commands)} 个红外命令")

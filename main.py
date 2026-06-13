@@ -306,7 +306,7 @@ def main():
     # 启动 Web 服务
     # ------------------------------------------------------------------
     host = "0.0.0.0"
-    port = 5000
+    port = 6001
     logger.info("Web 服务启动: http://%s:%d", host, port)
     logger.info("按 Ctrl+C 停止系统")
 
